@@ -53,6 +53,14 @@ else
 fi
 xcrun lipo "$APP/Contents/MacOS/Clothesline" -verify_arch "${ARCHITECTURES[@]}"
 cp LICENSE "$APP/Contents/Resources/LICENSE"
+for name in song-thrush robin blackcap; do
+  asset="assets/bird-audio/$name.mp3"
+  if [[ -f "$asset" ]]; then
+    mkdir -p "$APP/Contents/Resources/BirdAudio"
+    cp "$asset" "$APP/Contents/Resources/BirdAudio/$name.mp3"
+    cp assets/bird-audio/CREDITS.txt "$APP/Contents/Resources/BirdAudioCredits.txt"
+  fi
+done
 
 # Generate an original Clothesline icon from a PNG bundled with this project.
 ICONSET="$(mktemp -d)/Clothesline.iconset"

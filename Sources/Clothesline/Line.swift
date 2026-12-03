@@ -32,6 +32,17 @@ final class Line: ObservableObject {
     @Published var revealed = false
     @Published var gust = 0
     @Published var scroll: CGFloat = 0
+    @Published var birdChoice = BirdChoice(UserDefaults.standard.string(forKey: "ropeBirdChoice")) {
+        didSet { UserDefaults.standard.set(birdChoice.storedValue, forKey: "ropeBirdChoice") }
+    }
+    @Published var birdSongEnabled = UserDefaults.standard.bool(forKey: "ropeBirdSongEnabled") {
+        didSet { UserDefaults.standard.set(birdSongEnabled, forKey: "ropeBirdSongEnabled") }
+    }
+    @Published var externalDragActive = false
+    private let sessionBird = BirdKind.allCases.randomElement() ?? .songThrush
+    let birdAudio = RopeBirdAudio()
+    var birdKind: BirdKind? { birdChoice.resolve(sessionBird: sessionBird) }
+    var birdIsBusy: Bool { pressedID != nil || draggingID != nil || interactionHeld || externalDragActive }
 
     var maxItems = 8
     var visibleCount = 8
@@ -52,7 +63,7 @@ final class Line: ObservableObject {
     private var pins: [Pin] = []
     private var latest: [DownloadFile] = []
     @Published private(set) var recent: [DownloadFile] = []
-    var interactionHeld = false
+    @Published var interactionHeld = false
     private var attachedFolders: [URL] = []
     private static let foldersKey = "attachedFolderBookmarks"
     private var dismissed: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "dismissedFiles") ?? [])

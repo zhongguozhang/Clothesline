@@ -1,0 +1,181 @@
+import SwiftUI
+
+struct BirdOnRope: View {
+    static let artScale: CGFloat = 0.52
+    static let headroom: CGFloat = 23
+
+    let kind: BirdKind
+    let width: CGFloat
+    let active: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var rest = BirdPose(offset: 0, direction: 1)
+    @State private var walk: BirdWalk?
+
+    private var canMove: Bool { active && !reduceMotion && width >= 250 }
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: walk == nil || !canMove)) { timeline in
+            Canvas { context, _ in
+                drawBird(in: context, pose: walk?.pose(at: timeline.date) ?? rest)
+            }
+        }
+        .onChange(of: canMove) { _, moving in
+            if !moving, let walk {
+                rest = walk.pose(at: .now).settled()
+                self.walk = nil
+            }
+        }
+        .task(id: canMove) {
+            guard canMove else { return }
+            do {
+                try await Task.sleep(for: .seconds(2.2))
+                while !Task.isCancelled {
+                    let target = rest.offset < BirdWalk.distance / 2 ? BirdWalk.distance : 0
+                    let step = BirdWalk(start: .now, from: rest.offset, to: target)
+                    walk = step
+                    try await Task.sleep(for: .seconds(BirdWalk.duration))
+                    rest = step.pose(at: step.start.addingTimeInterval(BirdWalk.duration)).settled()
+                    walk = nil
+                    try await Task.sleep(for: .seconds(8))
+                }
+            } catch { /* The next active interval starts from the resting pose. */ }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func drawBird(in context: GraphicsContext, pose: BirdPose) {
+        let scale = Self.artScale
+        let x = width - min(67, width / 3) + pose.offset
+        let y = Layout.ropeY(x: x, width: width) + Self.headroom
+        var drawing = context
+        drawing.translateBy(x: x, y: y)
+        drawing.scaleBy(x: scale * pose.direction, y: scale)
+
+        func foot(_ hip: CGFloat, _ toe: CGFloat, _ lift: CGFloat, color: Color) {
+            let toeX = x + toe * scale * pose.direction
+            let toeY = (Layout.ropeY(x: toeX, width: width) + Self.headroom - y) / scale - lift
+            drawing.stroke(Path {
+                $0.move(to: CGPoint(x: hip, y: -10 - pose.bounce))
+                $0.addQuadCurve(to: CGPoint(x: toe, y: toeY),
+                                control: CGPoint(x: hip + 2, y: -5))
+                $0.addQuadCurve(to: CGPoint(x: toe + 4, y: toeY + 1.7),
+                                control: CGPoint(x: toe + 4, y: toeY - 2))
+            }, with: .color(color), style: StrokeStyle(lineWidth: 1.7, lineCap: .round))
+        }
+        foot(-5, pose.backToe, pose.backLift, color: Color(red: 0.48, green: 0.32, blue: 0.23))
+        foot(4, pose.frontToe, pose.frontLift, color: Color(red: 0.67, green: 0.45, blue: 0.30))
+        drawing.translateBy(x: 0, y: -pose.bounce)
+
+        let colors = Colors(kind)
+        func paint(_ shade: GraphicsContext.Shading, _ shape: (inout Path) -> Void) {
+            drawing.fill(Path(shape), with: shade)
+        }
+        func blend(_ top: Color, _ bottom: Color) -> GraphicsContext.Shading {
+            .linearGradient(Gradient(colors: [top, bottom]), startPoint: CGPoint(x: 0, y: -48),
+                            endPoint: CGPoint(x: 0, y: -7))
+        }
+        paint(.color(colors.shade)) {
+            $0.move(to: CGPoint(x: -12, y: -19))
+            $0.addQuadCurve(to: CGPoint(x: -39, y: -14), control: CGPoint(x: -27, y: -13))
+            $0.addQuadCurve(to: CGPoint(x: -16, y: -27), control: CGPoint(x: -30, y: -20))
+            $0.closeSubpath()
+        }
+        paint(blend(colors.back, colors.shade)) {
+            $0.move(to: CGPoint(x: -22, y: -22))
+            $0.addCurve(to: CGPoint(x: 25, y: -38), control1: CGPoint(x: -24, y: -38), control2: CGPoint(x: 23, y: -47))
+            $0.addCurve(to: CGPoint(x: 15, y: -11), control1: CGPoint(x: 27, y: -29), control2: CGPoint(x: 24, y: -18))
+            $0.addCurve(to: CGPoint(x: -22, y: -22), control1: CGPoint(x: 4, y: -4), control2: CGPoint(x: -21, y: -10))
+            $0.closeSubpath()
+        }
+        paint(blend(colors.breast, colors.belly)) {
+            $0.move(to: CGPoint(x: 7, y: -44))
+            $0.addCurve(to: CGPoint(x: 19, y: -15), control1: CGPoint(x: 26, y: -45), control2: CGPoint(x: 29, y: -26))
+            $0.addCurve(to: CGPoint(x: -13, y: -14), control1: CGPoint(x: 10, y: -6), control2: CGPoint(x: -6, y: -6))
+            $0.addQuadCurve(to: CGPoint(x: 7, y: -44), control: CGPoint(x: 0, y: -31))
+            $0.closeSubpath()
+        }
+        paint(blend(colors.back, colors.wing)) {
+            $0.move(to: CGPoint(x: -23, y: -24))
+            $0.addCurve(to: CGPoint(x: 3, y: -28), control1: CGPoint(x: -19, y: -39), control2: CGPoint(x: 5, y: -40))
+            $0.addCurve(to: CGPoint(x: -23, y: -24), control1: CGPoint(x: -4, y: -13), control2: CGPoint(x: -27, y: -14))
+            $0.closeSubpath()
+        }
+        drawing.stroke(Path {
+            $0.move(to: CGPoint(x: -19, y: -24))
+            $0.addQuadCurve(to: CGPoint(x: -1, y: -29), control: CGPoint(x: -9, y: -21))
+        }, with: .color(colors.breast.opacity(0.32)), style: StrokeStyle(lineWidth: 1, lineCap: .round))
+
+        paint(.color(colors.back)) {
+            $0.move(to: CGPoint(x: -4, y: -35))
+            $0.addCurve(to: CGPoint(x: 25, y: -41), control1: CGPoint(x: -4, y: -54), control2: CGPoint(x: 22, y: -56))
+            $0.addQuadCurve(to: CGPoint(x: 9, y: -31), control: CGPoint(x: 25, y: -29))
+            $0.closeSubpath()
+        }
+        if kind == .blackcap {
+            paint(.color(colors.shade)) {
+                $0.move(to: CGPoint(x: -2, y: -42))
+                $0.addCurve(to: CGPoint(x: 24, y: -42), control1: CGPoint(x: 2, y: -54), control2: CGPoint(x: 20, y: -54))
+                $0.addQuadCurve(to: CGPoint(x: -2, y: -42), control: CGPoint(x: 13, y: -46))
+                $0.closeSubpath()
+            }
+        } else if kind == .robin {
+            paint(.color(colors.breast)) {
+                $0.move(to: CGPoint(x: 11, y: -46))
+                $0.addQuadCurve(to: CGPoint(x: 24, y: -37), control: CGPoint(x: 24, y: -46))
+                $0.addQuadCurve(to: CGPoint(x: 9, y: -27), control: CGPoint(x: 22, y: -27))
+                $0.addQuadCurve(to: CGPoint(x: 11, y: -46), control: CGPoint(x: 6, y: -38))
+                $0.closeSubpath()
+            }
+        } else {
+            let speckles: [CGPoint] = [CGPoint(x: 14, y: -28), CGPoint(x: 18, y: -24), CGPoint(x: 8, y: -24),
+                                      CGPoint(x: 5, y: -19), CGPoint(x: 12, y: -19), CGPoint(x: 1, y: -15),
+                                      CGPoint(x: 9, y: -13)]
+            for point in speckles {
+                paint(.color(colors.shade)) {
+                    $0.move(to: CGPoint(x: point.x - 1.2, y: point.y - 1))
+                    $0.addQuadCurve(to: CGPoint(x: point.x + 1.4, y: point.y - 0.4),
+                                    control: CGPoint(x: point.x, y: point.y - 2.1))
+                    $0.addLine(to: CGPoint(x: point.x - 0.2, y: point.y + 2))
+                    $0.closeSubpath()
+                }
+            }
+        }
+        paint(.color(colors.shade)) {
+            $0.move(to: CGPoint(x: 23, y: -41))
+            $0.addLine(to: CGPoint(x: 33, y: -39))
+            $0.addLine(to: CGPoint(x: 23, y: -36.6))
+            $0.closeSubpath()
+        }
+        drawing.fill(Path(ellipseIn: CGRect(x: 15.5, y: -44.5, width: 5, height: 5)), with: .color(colors.belly))
+        drawing.fill(Path(ellipseIn: CGRect(x: 16.1, y: -44, width: 4, height: 4)), with: .color(.black.opacity(0.86)))
+        drawing.fill(Path(ellipseIn: CGRect(x: 18.1, y: -43.8, width: 1.25, height: 1.25)), with: .color(.white.opacity(0.9)))
+    }
+
+    private struct Colors {
+        let back, shade, wing, breast, belly: Color
+
+        init(_ kind: BirdKind) {
+            switch kind {
+            case .songThrush:
+                back = Color(red: 0.62, green: 0.46, blue: 0.31)
+                shade = Color(red: 0.34, green: 0.24, blue: 0.17)
+                wing = Color(red: 0.47, green: 0.31, blue: 0.21)
+                breast = Color(red: 1, green: 0.94, blue: 0.81)
+                belly = Color(red: 0.88, green: 0.75, blue: 0.58)
+            case .robin:
+                back = Color(red: 0.57, green: 0.48, blue: 0.35)
+                shade = Color(red: 0.35, green: 0.28, blue: 0.20)
+                wing = Color(red: 0.44, green: 0.36, blue: 0.27)
+                breast = Color(red: 0.95, green: 0.54, blue: 0.29)
+                belly = Color(red: 0.89, green: 0.79, blue: 0.66)
+            case .blackcap:
+                back = Color(red: 0.59, green: 0.58, blue: 0.53)
+                shade = Color(red: 0.19, green: 0.20, blue: 0.19)
+                wing = Color(red: 0.40, green: 0.41, blue: 0.36)
+                breast = Color(red: 0.94, green: 0.91, blue: 0.83)
+                belly = Color(red: 0.74, green: 0.72, blue: 0.65)
+            }
+        }
+    }
+}

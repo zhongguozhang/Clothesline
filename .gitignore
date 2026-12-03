@@ -4,3 +4,4 @@ build/
 *.log
 windows/**/bin/
 windows/**/obj/
+assets/bird-audio/*.mp3

@@ -19,6 +19,9 @@ enum AppLanguage: String, CaseIterable {
     static let englishLabels: [String: String] = [
         "晾衣绳 · Clothesline": "Clothesline", "一直显示晾衣绳": "Always Show Clothesline",
         "自动隐藏晾衣绳": "Auto-hide Clothesline", "挂上文件或文件夹…": "Hang Files or Folders…",
+        "绳上小鸟": "Bird on the Line", "欧歌鸫": "Song Thrush", "欧亚鸲": "European Robin",
+        "黑顶林莺": "Blackcap", "随机（每次启动）": "Random at Launch", "隐藏小鸟": "Hide Bird",
+        "展开时鸣叫": "Sing When Revealed", "试听鸣叫": "Preview Birdsong",
         "最近文件…": "Recent Files…", "剪贴板挂载": "Clipboard", "自动挂上图片 / 截图": "Automatically Hang Images / Screenshots",
         "自动挂上文字便签": "Automatically Hang Text Notes", "清空剪贴板挂载内容": "Clear Clipboard Items",
         "打开下载文件夹": "Open Downloads", "添加监控文件夹…": "Add Watched Folders…",

@@ -30,10 +30,11 @@ final class LinePanel: NSPanel {
             ?? NSScreen.main ?? NSScreen.screens.first
     }
 
-    func placeOnScreen(_ screen: NSScreen? = nil) {
+    func placeOnScreen(_ screen: NSScreen? = nil, showBird: Bool) {
         guard let frame = (screen ?? Self.screenUnderPointer())?.visibleFrame else { return }
-        let target = NSRect(x: frame.minX, y: frame.maxY - Layout.panelHeight,
-                            width: frame.width, height: Layout.panelHeight)
+        let height = Layout.panelHeight + (showBird ? BirdOnRope.headroom : 0)
+        let target = NSRect(x: frame.minX, y: frame.maxY - height,
+                            width: frame.width, height: height)
         if self.frame != target { setFrame(target, display: true) }
     }
 }

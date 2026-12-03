@@ -26,7 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         line.showRecent = { [weak self] in
             guard let self else { return }; self.recentDrawer.show(line: self.line)
         }
-        panel.placeOnScreen()
+        panel.placeOnScreen(showBird: line.birdKind != nil)
         panel.onScroll = { [weak self] event in
             self?.line.scroll(by: event.scrollingDeltaY + event.scrollingDeltaX)
         }
@@ -61,6 +61,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         identityPanel.hide()
+        line.birdAudio.stop()
         monitors?.stop()
         clipboard?.stop()
         line.clearClipboardStorage()
@@ -105,7 +106,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let screen = LinePanel.screenUnderPointer() else { return }
         if screen.frame != currentScreen?.frame {
             currentScreen = screen
-            panel.placeOnScreen(screen)
+            panel.placeOnScreen(screen, showBird: line.birdKind != nil)
             recalculateCapacity()
         }
         let mouse = NSEvent.mouseLocation
@@ -120,6 +121,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             line.hitRects[item.id]?.contains(local) == true
         }
         let externalDragging = NSEvent.pressedMouseButtons & 1 != 0
+        if line.externalDragActive != externalDragging { line.externalDragActive = externalDragging }
         if line.revealed, !externalDragging, let item = hovered, let rect = line.hitRects[item.id] {
             let anchor = NSRect(x: panel.frame.minX + rect.minX,
                                 y: panel.frame.maxY - rect.maxY,
@@ -134,15 +136,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let shouldReveal = (pinned || Date().timeIntervalSince(lastInside) < 0.75)
         if shouldReveal != line.revealed { line.revealed = shouldReveal }
         // During an external mouse drag, expose the full rope as a drop target.
-        let externalDrag = NSEvent.pressedMouseButtons & 1 != 0 && line.draggingID == nil
-        panel.ignoresMouseEvents = !shouldReveal || (!overCard && !externalDrag)
+        panel.ignoresMouseEvents = !shouldReveal || (!overCard && !externalDragging)
     }
 
     func setAlwaysVisible(_ enabled: Bool) {
         pinned = enabled
         UserDefaults.standard.set(enabled, forKey: "alwaysShowLine")
         if pinned {
-            panel?.placeOnScreen()
+            panel?.placeOnScreen(showBird: line.birdKind != nil)
             line.revealed = true
         } else {
             lastInside = Date.distantPast
@@ -191,6 +192,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let autoHide = ClosureMenuItem("自动隐藏晾衣绳") { [weak self] in self?.setAlwaysVisible(false) }
         autoHide.state = pinned ? .off : .on
         menu.addItem(autoHide)
+        menu.addItem(birdMenuItem())
         menu.addItem(ClosureMenuItem("挂上文件或文件夹…") { [weak self] in self?.attachFolder() })
         menu.addItem(ClosureMenuItem("最近文件…") { [weak self] in
             guard let self else { return }; self.recentDrawer.show(line: self.line)
@@ -245,8 +247,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             switch size { case .small: title = "小"; case .medium: title = "中"; case .large: title = "大" }
             let item = ClosureMenuItem(title) { [weak self] in
                 Layout.size = size
-                self?.panel.placeOnScreen()
-                self?.recalculateCapacity()
+                guard let self else { return }
+                self.panel.placeOnScreen(showBird: self.line.birdKind != nil)
+                self.recalculateCapacity()
             }
             item.state = Layout.size == size ? .on : .off
             sizeSubmenu.addItem(item)
@@ -296,6 +299,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(ClosureMenuItem("退出 Clothesline") { NSApp.terminate(nil) })
     }
 
+    private func birdMenuItem() -> NSMenuItem {
+        let title = AppLanguage.translate("绳上小鸟")
+        let submenu = NSMenu(title: title)
+        submenu.autoenablesItems = false
+        for choice in BirdChoice.menuChoices {
+            let item = ClosureMenuItem(choice.menuLabel) { [weak self] in
+                guard let self else { return }
+                self.line.birdChoice = choice
+                self.panel.placeOnScreen(self.currentScreen, showBird: self.line.birdKind != nil)
+            }
+            item.state = line.birdChoice == choice ? .on : .off
+            submenu.addItem(item)
+        }
+        submenu.addItem(.separator())
+        let available = line.birdKind?.audioURL != nil
+        let song = ClosureMenuItem("展开时鸣叫") { [weak self] in
+            self?.line.birdSongEnabled.toggle()
+        }
+        song.state = line.birdSongEnabled ? .on : .off
+        song.isEnabled = available
+        submenu.addItem(song)
+        let preview = ClosureMenuItem("试听鸣叫") { [weak self] in
+            guard let self, let kind = self.line.birdKind else { return }
+            self.line.birdAudio.preview(kind)
+        }
+        preview.isEnabled = available
+        submenu.addItem(preview)
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        item.submenu = submenu
+        return item
+    }
+
     private func toggleLoginItem() {
         do {
             try loginItems.toggle()
@@ -335,7 +370,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 .flatMap { try? String(contentsOf: $0, encoding: .utf8) }
                 ?? AppLanguage.text("请查看项目仓库中的 LICENSE。", "See LICENSE in the project repository.")
             let text = NSTextView(frame: NSRect(x: 0, y: 0, width: 460, height: 280))
-            text.isEditable = false; text.string = content
+            let birdCredits = Bundle.main.url(forResource: "BirdAudioCredits", withExtension: "txt")
+                .flatMap { try? String(contentsOf: $0, encoding: .utf8) }
+            text.isEditable = false
+            text.string = [content, birdCredits].compactMap { $0 }.joined(separator: "\n\n")
             let scroll = NSScrollView(frame: text.frame)
             scroll.hasVerticalScroller = true; scroll.documentView = text
             license.accessoryView = scroll

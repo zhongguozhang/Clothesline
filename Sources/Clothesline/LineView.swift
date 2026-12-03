@@ -39,48 +39,65 @@ enum Layout {
 
 struct LineView: View {
     @ObservedObject var line: Line
+    private var bird: BirdPresentation {
+        BirdPresentation(kind: line.birdKind, revealed: line.revealed,
+                         busy: line.birdIsBusy, songEnabled: line.birdSongEnabled)
+    }
 
     var body: some View {
         GeometryReader { geo in
             let width = geo.size.width
+            let headroom = bird.kind == nil ? 0 : BirdOnRope.headroom
             ZStack(alignment: .topLeading) {
-                Rope(width: width)
-                Button(action: line.showRecent) {
-                    Label(AppLanguage.translate("最近文件"), systemImage: "tray.full")
-                        .font(.system(size: 12)).padding(8)
-                        .background(.regularMaterial, in: Capsule())
-                }
-                .buttonStyle(.plain)
-                .background(GeometryReader { g in
-                    Color.clear.preference(key: HitRectsKey.self,
-                        value: [line.drawerButtonID: g.frame(in: .global)])
-                })
-                .position(x: width - 70, y: Layout.panelHeight - 30)
-                .zIndex(2)
-                if line.items.isEmpty {
-                    Text(AppLanguage.translate("最新下载的文件会挂在这里"))
-                        .font(.system(size: 12, weight: .medium, design: .rounded))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 12).padding(.vertical, 6)
-                        .background(.regularMaterial, in: Capsule())
-                        .position(x: width / 2, y: Layout.ropeY(x: width / 2, width: width) + 34)
-                }
-                ForEach(Array(line.items.enumerated()), id: \.element.id) { index, item in
-                    let x = Layout.x(index: index, count: line.items.count, width: width,
-                                     visible: line.visibleCount, scroll: line.scroll)
-                    let ropeY = Layout.ropeY(x: x, width: width)
-                    PeggedView(item: item, position: index, line: line)
-                        .frame(width: Layout.cardWidth, height: Layout.panelHeight - ropeY, alignment: .top)
-                        .opacity(min(1, max(0, min(x, width - x) / 90)))
-                        .position(x: x, y: ropeY - Layout.pinAbove + (Layout.panelHeight - ropeY) / 2)
+                ropeAndCards(width: width).offset(y: headroom)
+                if let kind = bird.kind {
+                    BirdOnRope(kind: kind, width: width, active: bird.revealed && !bird.busy)
                 }
             }
-            .animation(.spring(response: 0.55, dampingFraction: 0.78), value: line.items.map(\.id))
-            .offset(y: line.revealed ? 0 : -(Layout.panelHeight + 12))
+            .offset(y: line.revealed ? 0 : -(Layout.panelHeight + headroom + 12))
             .animation(line.revealed ? .spring(response: 0.42, dampingFraction: 0.82)
                                      : .easeIn(duration: 0.22), value: line.revealed)
         }
         .onPreferenceChange(HitRectsKey.self) { line.hitRects = $0 }
+        .onChange(of: bird, initial: true) { _, state in line.birdAudio.update(state) }
+        .onDisappear { line.birdAudio.stop() }
+    }
+
+    private func ropeAndCards(width: CGFloat) -> some View {
+        ZStack(alignment: .topLeading) {
+            Rope(width: width)
+            Button(action: line.showRecent) {
+                Label(AppLanguage.translate("最近文件"), systemImage: "tray.full")
+                    .font(.system(size: 12)).padding(8)
+                    .background(.regularMaterial, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .background(GeometryReader { g in
+                Color.clear.preference(key: HitRectsKey.self,
+                    value: [line.drawerButtonID: g.frame(in: .global)])
+            })
+            .position(x: width - 70, y: Layout.panelHeight - 30)
+            .zIndex(2)
+            if line.items.isEmpty {
+                Text(AppLanguage.translate("最新下载的文件会挂在这里"))
+                    .font(.system(size: 12, weight: .medium, design: .rounded))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .background(.regularMaterial, in: Capsule())
+                    .position(x: width / 2, y: Layout.ropeY(x: width / 2, width: width) + 34)
+            }
+            ForEach(Array(line.items.enumerated()), id: \.element.id) { index, item in
+                let x = Layout.x(index: index, count: line.items.count, width: width,
+                                 visible: line.visibleCount, scroll: line.scroll)
+                let ropeY = Layout.ropeY(x: x, width: width)
+                PeggedView(item: item, position: index, line: line)
+                    .frame(width: Layout.cardWidth, height: Layout.panelHeight - ropeY, alignment: .top)
+                    .opacity(min(1, max(0, min(x, width - x) / 90)))
+                    .position(x: x, y: ropeY - Layout.pinAbove + (Layout.panelHeight - ropeY) / 2)
+            }
+        }
+        .frame(height: Layout.panelHeight, alignment: .topLeading)
+        .animation(.spring(response: 0.55, dampingFraction: 0.78), value: line.items.map(\.id))
     }
 }
 
