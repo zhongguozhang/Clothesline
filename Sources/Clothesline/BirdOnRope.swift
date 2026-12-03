@@ -12,6 +12,7 @@ struct BirdOnRope: View {
     @State private var motion: BirdMotion?
 
     private var canMove: Bool { active && !reduceMotion && width >= 250 }
+    private var laneEnd: CGFloat { min(70, width * 0.21) }
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30, paused: motion == nil || !canMove)) { timeline in
@@ -31,16 +32,28 @@ struct BirdOnRope: View {
                 try await Task.sleep(for: .milliseconds(380))
                 try await animate(.perch(BirdPerch(start: .now, perch: rest, gesture: .glance)))
                 while !Task.isCancelled {
-                    let target = rest.offset < BirdWalk.distance / 2 ? BirdWalk.distance : 0
-                    try await animate(.walk(BirdWalk(start: .now, from: rest.offset, to: target)))
-                    try await Task.sleep(for: .seconds(Double.random(in: 0.6...1.3)))
+                    try await idle(for: 0.35...0.65)
+                    try await animate(.perch(BirdPerch(start: .now, perch: rest, gesture: .preen)))
+                    try await idle(for: 0.55...1.0)
+
+                    let direction: CGFloat = rest.offset < laneEnd / 2 ? 1 : -1
+                    let walkTarget = min(laneEnd, max(0, rest.offset + direction * BirdWalk.distance))
+                    try await animate(.walk(BirdWalk(start: .now, from: rest.offset, to: walkTarget)))
+                    try await idle(for: 0.55...1.15)
+
+                    let roomAhead = direction > 0 ? laneEnd - rest.offset : rest.offset
+                    let hopDirection = roomAhead >= 12 ? direction : -direction
+                    let hopTarget = min(laneEnd, max(0, rest.offset + 13 * hopDirection))
+                    try await animate(.hop(BirdHop(start: .now, perch: rest, to: hopTarget)))
+                    try await idle(for: 1.2...2.4)
+
+                    // Pick the destination while perched. The bird faces it throughout the flight.
+                    let ahead = rest.direction > 0 ? laneEnd : 0
+                    let flightTarget = abs(ahead - rest.offset) >= 18 ? ahead : laneEnd - ahead
+                    try await animate(.flight(BirdFlight(start: .now, perch: rest, to: flightTarget)))
+                    try await idle(for: 2.6...4.4)
                     try await animate(.perch(BirdPerch(start: .now, perch: rest, gesture: .blink)))
-                    try await Task.sleep(for: .seconds(Double.random(in: 1.2...2.0)))
-                    try await animate(.flight(BirdFlight(start: .now, perch: rest, reach: min(62, width * 0.13))))
-                    try await Task.sleep(for: .seconds(Double.random(in: 2.5...4.5)))
-                    let gesture = BirdPerch.Gesture.allCases.randomElement() ?? .glance
-                    try await animate(.perch(BirdPerch(start: .now, perch: rest, gesture: gesture)))
-                    try await Task.sleep(for: .seconds(Double.random(in: 4.5...8)))
+                    try await idle(for: 4.5...8)
                 }
             } catch { /* The next active interval starts from the resting pose. */ }
         }
@@ -57,20 +70,25 @@ struct BirdOnRope: View {
         motion = nil
     }
 
+    private func idle(for range: ClosedRange<Double>) async throws {
+        try await Task.sleep(for: .seconds(Double.random(in: range)))
+    }
+
     private func drawBird(in context: GraphicsContext, pose: BirdPose) {
         let scale = Self.artScale
         let x = min(150, width * 0.15) + pose.offset
         let ropeY = Layout.ropeY(x: x, width: width) + Self.headroom
         // Keep the head and the raised wings inside the screen-edge panel.
-        let lift = min(pose.flight?.lift ?? 0, max(0, ropeY - 32))
-        let y = ropeY - lift
+        let bodyLift = min(pose.airborneLift, max(0, ropeY - 31))
+        let y = ropeY - bodyLift
+        let facing: CGFloat = pose.direction < 0 ? -1 : 1
         var drawing = context
         drawing.translateBy(x: x, y: y)
-        drawing.scaleBy(x: scale * pose.direction, y: scale)
+        drawing.scaleBy(x: scale * facing, y: scale)
 
-        func foot(_ hip: CGFloat, _ toe: CGFloat, _ lift: CGFloat, color: Color) {
-            let toeX = x + toe * scale * pose.direction
-            let toeY = (Layout.ropeY(x: toeX, width: width) + Self.headroom - ropeY) / scale - lift
+        func foot(_ hip: CGFloat, _ toe: CGFloat, _ toeLift: CGFloat, color: Color) {
+            let toeX = x + toe * scale * facing
+            let toeY = (Layout.ropeY(x: toeX, width: width) + Self.headroom - ropeY) / scale - toeLift
             drawing.stroke(Path {
                 $0.move(to: CGPoint(x: hip, y: -10 - pose.bounce))
                 $0.addQuadCurve(to: CGPoint(x: toe, y: toeY),
@@ -82,7 +100,7 @@ struct BirdOnRope: View {
         foot(-5, pose.backToe, pose.backLift, color: Color(red: 0.48, green: 0.32, blue: 0.23))
         foot(4, pose.frontToe, pose.frontLift, color: Color(red: 0.67, green: 0.45, blue: 0.30))
         drawing.translateBy(x: 0, y: -pose.bounce)
-        if let flight = pose.flight { drawing.rotate(by: .radians(flight.pitch)) }
+        drawing.rotate(by: .radians(Double(pose.flight?.pitch ?? pose.bodyPitch)))
 
         let colors = Colors(kind)
         func paint(_ shade: GraphicsContext.Shading, _ shape: (inout Path) -> Void) {
@@ -118,15 +136,20 @@ struct BirdOnRope: View {
         if let flight = pose.flight {
             drawFlightWing(in: drawing, posture: flight, color: colors.wing, far: false)
         } else {
+            // Let the shoulder feathers lift visibly as the bill reaches them.
+            let featherLift = 3 * pose.preenAmount
             paint(blend(colors.back, colors.wing)) {
                 $0.move(to: CGPoint(x: -23, y: -24))
-                $0.addCurve(to: CGPoint(x: 3, y: -28), control1: CGPoint(x: -19, y: -39), control2: CGPoint(x: 5, y: -40))
+                $0.addCurve(to: CGPoint(x: 3, y: -28 - featherLift),
+                            control1: CGPoint(x: -19, y: -39 - featherLift),
+                            control2: CGPoint(x: 5, y: -40 - featherLift))
                 $0.addCurve(to: CGPoint(x: -23, y: -24), control1: CGPoint(x: -4, y: -13), control2: CGPoint(x: -27, y: -14))
                 $0.closeSubpath()
             }
             drawing.stroke(Path {
                 $0.move(to: CGPoint(x: -19, y: -24))
-                $0.addQuadCurve(to: CGPoint(x: -1, y: -29), control: CGPoint(x: -9, y: -21))
+                $0.addQuadCurve(to: CGPoint(x: -1, y: -29 - featherLift),
+                                control: CGPoint(x: -9, y: -21 - featherLift / 2))
             }, with: .color(colors.breast.opacity(0.32)), style: StrokeStyle(lineWidth: 1, lineCap: .round))
         }
 
@@ -145,13 +168,17 @@ struct BirdOnRope: View {
             }
         }
 
-        drawing.translateBy(x: 5 + pose.headReach, y: -34)
+        let headPivot = CGPoint(x: 5 + 13 * pose.preenAmount, y: -34 - 6 * pose.preenAmount)
+        drawing.translateBy(x: headPivot.x + pose.headReach, y: headPivot.y + pose.headDrop)
         drawing.rotate(by: .radians(pose.headTilt))
-        drawing.translateBy(x: -5, y: 34)
+        drawing.translateBy(x: -headPivot.x, y: -headPivot.y)
+        let neckX = -4 + 5 * pose.preenAmount
         paint(.color(colors.back)) {
-            $0.move(to: CGPoint(x: -4, y: -35))
-            $0.addCurve(to: CGPoint(x: 25, y: -41), control1: CGPoint(x: -4, y: -54), control2: CGPoint(x: 22, y: -56))
+            $0.move(to: CGPoint(x: neckX, y: -35))
+            $0.addCurve(to: CGPoint(x: 25, y: -41),
+                        control1: CGPoint(x: neckX - 1, y: -54), control2: CGPoint(x: 22, y: -56))
             $0.addQuadCurve(to: CGPoint(x: 9, y: -31), control: CGPoint(x: 25, y: -29))
+            $0.addQuadCurve(to: CGPoint(x: neckX, y: -35), control: CGPoint(x: neckX, y: -29))
             $0.closeSubpath()
         }
         if kind == .blackcap {

@@ -17,6 +17,7 @@ struct MacIntegrationTests {
         }
         AppLanguage.current = .chinese
         try testAppServices()
+        testBirdWalkAndHop()
         testBirdFlight()
         testBirdPerch()
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Clothesline-acceptance-\(UUID())")
@@ -284,27 +285,75 @@ struct MacIntegrationTests {
         print("PASS: macOS live watcher, temporary rename, actual rope URL, dismissal/restart/clear and source bytes, copy-only drag, attached folders, recoverable file/folder trash, stale deletion rejection, display persistence")
     }
 
+    private static func testBirdWalkAndHop() {
+        let start = Date(timeIntervalSinceReferenceDate: 1_000)
+        let perch = BirdPose(offset: 0, direction: 1)
+        let walk = BirdWalk(start: start, from: perch.offset, to: BirdWalk.distance)
+        let walking = (0...100).map {
+            walk.pose(at: start.addingTimeInterval(BirdWalk.duration * Double($0) / 100))
+        }
+        var liftedFeet: [Bool] = []
+        var lastLift: Bool?
+        for pose in walking {
+            let backRaised = pose.backLift > 0.25
+            let frontRaised = pose.frontLift > 0.25
+            precondition(!(backRaised && frontRaised), "a walking bird keeps one foot on the rope")
+            let raised = backRaised || frontRaised ? Optional(backRaised) : nil
+            if let raised, raised != lastLift { liftedFeet.append(raised) }
+            lastLift = raised
+        }
+        precondition(liftedFeet.count == 4 && liftedFeet[0] != liftedFeet[1] &&
+                     liftedFeet[0] == liftedFeet[2] && liftedFeet[1] == liftedFeet[3],
+                     "longer walk takes four alternating steps")
+        let finish = walk.pose(at: .distantFuture)
+        precondition(abs(finish.offset - BirdWalk.distance) < 0.001 &&
+                     finish.backLift < 0.001 && finish.frontLift < 0.001, "walk ends with feet back on the rope")
+
+        let hop = BirdHop(start: start, perch: perch, to: 15)
+        let hopping = (0...100).map {
+            hop.pose(at: start.addingTimeInterval(BirdHop.duration * Double($0) / 100))
+        }
+        precondition(hopping.contains { $0.airborneLift > 2 && $0.backLift > 0 && $0.frontLift > 0 &&
+                                       $0.offset > perch.offset && $0.offset < 15 },
+                     "a hopping bird briefly lifts and tucks both feet")
+        let landed = hop.pose(at: .distantFuture)
+        precondition(landed.offset == 15 && landed.airborneLift == 0 && landed.flight == nil,
+                     "hop lands on the rope without entering the flapping pose")
+        precondition(BirdMotion.hop(hop).interrupted(at: start.addingTimeInterval(0.2)).offset == perch.offset,
+                     "interrupting a hop restores the original perch")
+        print("PASS: four alternating steps, airborne hop, landing and interruption")
+    }
+
     private static func testBirdFlight() {
         let start = Date(timeIntervalSinceReferenceDate: 1_000)
-        let perch = BirdPose(offset: 13, direction: 1)
-        let flight = BirdFlight(start: start, perch: perch, reach: 62)
-        func pose(_ fraction: Double) -> BirdPose {
-            flight.pose(at: start.addingTimeInterval(BirdFlight.duration * fraction))
+        for (from, to): (CGFloat, CGFloat) in [(0, 62), (62, 0)] {
+            let direction: CGFloat = to > from ? 1 : -1
+            let perch = BirdPose(offset: from, direction: direction)
+            let flight = BirdFlight(start: start, perch: perch, to: to)
+            let airborne = (1..<20).map {
+                flight.pose(at: start.addingTimeInterval(BirdFlight.airTime * Double($0) / 20))
+            }
+            precondition(flight.pose(at: start).flight == nil, "bird starts perched")
+            precondition(airborne.allSatisfy { $0.direction == direction &&
+                                              $0.offset >= min(from, to) && $0.offset <= max(from, to) },
+                         "bird keeps its full shape and the same facing throughout the flight")
+            precondition(zip(airborne, airborne.dropFirst()).allSatisfy { previous, next in
+                (next.offset - previous.offset) * direction >= 0
+            }, "bird travels toward the destination without reversing in mid-air")
+            precondition(airborne.contains { $0.airborneLift > 2 && ($0.flight?.wingSpread ?? 0) > 0.5 } &&
+                         airborne.contains { ($0.flight?.flap ?? 0) > 0.5 } &&
+                         airborne.contains { ($0.flight?.flap ?? 0) < -0.5 }, "bird lifts and beats its wings")
+            let touchdown = flight.pose(at: start.addingTimeInterval(BirdFlight.airTime + 0.09))
+            precondition(touchdown.offset == to && touchdown.bounce < 0 &&
+                         touchdown.airborneLift == 0 && touchdown.flight == nil, "touchdown bends the legs at the destination")
+            let landed = flight.pose(at: .distantFuture)
+            precondition(landed.offset == to && landed.flight == nil &&
+                         landed.frontLift == 0 && landed.backLift == 0, "bird lands on the destination perch")
+            let interrupted = BirdMotion.flight(flight).interrupted(at: start.addingTimeInterval(0.7))
+            precondition(interrupted.offset == perch.offset && interrupted.flight == nil,
+                         "interruptions restore a resting bird")
         }
-        precondition(pose(-0.1).flight == nil && pose(0).offset == perch.offset, "bird starts perched")
-        precondition(pose(0.25).flight!.flap * pose(0.375).flight!.flap < 0, "wings reverse during flight")
-        let apex = pose((BirdFlight.airTime / BirdFlight.duration) * 0.5)
-        precondition(apex.flight!.lift > 0 && apex.offset > perch.offset &&
-                     pose(0.3).direction > 0 && pose(0.6).direction < 0, "bird lifts and turns back")
-        let touchdown = flight.pose(at: start.addingTimeInterval(BirdFlight.airTime + 0.09))
-        precondition(touchdown.offset == perch.offset && touchdown.bounce < 0 &&
-                     touchdown.flight == nil, "touchdown bends the legs at the perch")
-        let landed = pose(1.01)
-        precondition(landed.offset == perch.offset && landed.flight == nil &&
-                     landed.frontLift == 0 && landed.backLift == 0, "bird lands on the same perch")
-        let interrupted = BirdMotion.flight(flight).interrupted(at: start.addingTimeInterval(0.7))
-        precondition(interrupted.offset == perch.offset && interrupted.flight == nil, "interruptions restore a resting bird")
-        print("PASS: bird flight lift, wing beats, turn, landing and interruption")
+        print("PASS: wing beats, unchanged body proportions in both directions, landing and interruption")
     }
 
     private static func testBirdPerch() {
@@ -315,12 +364,21 @@ struct MacIntegrationTests {
         let preen = BirdPerch(start: start, perch: rest, gesture: .preen)
         let middle = start.addingTimeInterval(BirdPerch.duration * 0.46)
         let look = glance.pose(at: middle)
-        precondition(look.headTilt < 0 && preen.pose(at: middle).headTilt > 0,
-                     "looking up and leaning down use different head poses")
+        let preening = (1..<20).map {
+            preen.pose(at: start.addingTimeInterval(BirdPerch.duration * Double($0) / 20))
+        }
+        precondition(look.headTilt < 0 && preening.contains { $0.headTilt > 0.8 && $0.headReach < -3 },
+                     "preening is a distinct downward reach toward the shoulder")
+        let firstPeck = preen.pose(at: start.addingTimeInterval(BirdPerch.duration * 0.36))
+        let betweenPecks = preen.pose(at: start.addingTimeInterval(BirdPerch.duration * 0.51))
+        let secondPeck = preen.pose(at: start.addingTimeInterval(BirdPerch.duration * 0.66))
+        precondition(firstPeck.headTilt > betweenPecks.headTilt && secondPeck.headTilt > betweenPecks.headTilt,
+                     "the head retreats between the two preening pecks")
         precondition(blink.pose(at: middle).eyeOpening < 0.15 && blink.pose(at: .distantFuture).eyeOpening == 1,
                      "eye closes briefly and reopens")
-        precondition(look.offset == rest.offset && look.backLift == 0 && look.frontLift == 0,
-                     "feet stay planted while the bird is perched")
+        precondition((preening + [look]).allSatisfy { $0.offset == rest.offset &&
+                                                       $0.backLift == 0 && $0.frontLift == 0 },
+                     "feet stay planted while the bird is looking up or preening")
         let interrupted = BirdMotion.perch(preen).interrupted(at: middle)
         precondition(interrupted.headTilt == 0 && interrupted.eyeOpening == 1 && interrupted.offset == rest.offset,
                      "interrupting a perch gesture restores its neutral pose")

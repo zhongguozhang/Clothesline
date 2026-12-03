@@ -159,12 +159,21 @@ struct BirdPose {
     var backLift: CGFloat = 0
     var frontLift: CGFloat = 0
     var bounce: CGFloat = 0
+    var airborneLift: CGFloat = 0
+    var bodyPitch: CGFloat = 0
     var flight: BirdFlight.Posture?
     var headTilt: CGFloat = 0
     var headReach: CGFloat = 0
+    var headDrop: CGFloat = 0
+    var preenAmount: CGFloat = 0
     var eyeOpening: CGFloat = 1
 
     func settled() -> Self { Self(offset: offset, direction: direction) }
+}
+
+private func birdEase(_ value: CGFloat) -> CGFloat {
+    let t = min(1, max(0, value))
+    return t * t * (3 - 2 * t)
 }
 
 struct BirdPerch {
@@ -190,15 +199,20 @@ struct BirdPerch {
 
         switch gesture {
         case .glance:
-            // Shift the head first, then hold the look briefly.
-            let lean = min(1, t / 0.20, (1 - t) / 0.28)
-            pose.headTilt = -0.28 * lean
-            pose.headReach = 2.8 * lean
+            let lean = birdEase(min(t / 0.20, (1 - t) / 0.28))
+            pose.headTilt = -0.37 * lean
+            pose.headReach = 3.5 * lean
         case .preen:
-            // Two small movements of the beak toward the shoulder.
-            pose.headTilt = (0.62 + 0.10 * sin(t * 6 * .pi)) * envelope * envelope
-            pose.headReach = -2.5 * envelope
-            pose.bounce -= 1.1 * envelope
+            // Stay hunched between two deliberate strokes toward the wing.
+            let tuck = birdEase(min(t / 0.22, (1 - t) / 0.18))
+            let first = birdEase(1 - abs(t - 0.36) / 0.13)
+            let second = birdEase(1 - abs(t - 0.66) / 0.13)
+            let contact = tuck * (0.60 + 0.40 * max(first, second))
+            pose.preenAmount = contact
+            pose.headTilt = 1.55 * contact
+            pose.headReach = -21 * contact
+            pose.headDrop = 2 * contact
+            pose.bounce -= 1.6 * tuck
         case .blink:
             break
         }
@@ -207,8 +221,8 @@ struct BirdPerch {
 }
 
 struct BirdWalk {
-    static let duration = 0.68
-    static let distance: CGFloat = 13
+    static let duration = 1.20
+    static let distance: CGFloat = 25
     let start: Date
     let from: CGFloat
     let to: CGFloat
@@ -216,16 +230,51 @@ struct BirdWalk {
 
     func pose(at date: Date) -> BirdPose {
         let progress = CGFloat(min(1, max(0, date.timeIntervalSince(start) / Self.duration)))
-        func ease(_ t: CGFloat) -> CGFloat { t * t * (3 - 2 * t) }
-        let first = ease(min(progress * 2, 1))
-        let second = ease(max(progress * 2 - 1, 0))
-        let movement = (first + second) / 2
+        let phase = progress * 4
+        let back = (birdEase(phase) + birdEase(phase - 2)) / 2
+        let front = (birdEase(phase - 1) + birdEase(phase - 3)) / 2
+        let movement = (back + front) / 2
         let travel = abs(to - from) / BirdOnRope.artScale
+        let footArc = sin((phase - floor(phase)) * .pi) * 4.7
+        let rearFootMoves = Int(phase).isMultiple(of: 2)
         return BirdPose(offset: from + (to - from) * movement, direction: direction,
-                        backToe: -6 + travel * (first - movement),
-                        frontToe: 5 + travel * (second - movement),
-                        backLift: sin(first * .pi) * 4.7, frontLift: sin(second * .pi) * 4.7,
-                        bounce: abs(sin(progress * 2 * .pi)) * 1.25)
+                        backToe: -6 + travel * (back - movement),
+                        frontToe: 5 + travel * (front - movement),
+                        backLift: rearFootMoves ? footArc : 0, frontLift: rearFootMoves ? 0 : footArc,
+                        bounce: footArc * 0.27)
+    }
+}
+
+struct BirdHop {
+    static let pushTime = 0.11
+    static let airTime = 0.33
+    static let landingTime = 0.20
+    static let duration = pushTime + airTime + landingTime
+    let start: Date
+    let perch: BirdPose
+    let to: CGFloat
+
+    func pose(at date: Date) -> BirdPose {
+        let elapsed = date.timeIntervalSince(start)
+        guard elapsed > 0 else { return perch }
+        let direction: CGFloat = to >= perch.offset ? 1 : -1
+        if elapsed < Self.pushTime {
+            let push = CGFloat(elapsed / Self.pushTime)
+            let crouch = sin(push * .pi)
+            return BirdPose(offset: perch.offset, direction: direction,
+                            bounce: -3.2 * crouch, bodyPitch: 0.16 * crouch)
+        }
+        let air = CGFloat((elapsed - Self.pushTime) / Self.airTime)
+        if air < 1 {
+            let arc = 4 * air * (1 - air)
+            return BirdPose(offset: perch.offset + (to - perch.offset) * birdEase(air),
+                            direction: direction, backLift: 4 * arc, frontLift: 4 * arc,
+                            airborneLift: 6 * arc, bodyPitch: (2 * air - 1) * arc * 0.30)
+        }
+        let settle = CGFloat(min(1, (elapsed - Self.pushTime - Self.airTime) / Self.landingTime))
+        let crouch = sin(settle * .pi) * (1 - settle)
+        return BirdPose(offset: to, direction: direction,
+                        bounce: -3.6 * crouch, bodyPitch: 0.20 * crouch)
     }
 }
 
@@ -235,10 +284,9 @@ struct BirdFlight {
     static let duration = airTime + landingTime
     let start: Date
     let perch: BirdPose
-    let reach: CGFloat
+    let to: CGFloat
 
     struct Posture {
-        let lift: CGFloat
         let wingSpread: CGFloat
         let flap: CGFloat
         let pitch: CGFloat
@@ -248,34 +296,36 @@ struct BirdFlight {
         let elapsed = date.timeIntervalSince(start)
         let t = CGFloat(elapsed / Self.airTime)
         guard t > 0 else { return perch }
+        let direction: CGFloat = to >= perch.offset ? 1 : -1
         if t >= 1 {
             let settle = CGFloat(min(1, (elapsed - Self.airTime) / Self.landingTime))
-            return BirdPose(offset: perch.offset, direction: -1,
+            return BirdPose(offset: to, direction: direction,
                             bounce: -4 * sin(settle * .pi) * (1 - settle),
                             headTilt: 0.18 * sin(settle * .pi))
         }
 
         let arc = sin(t * .pi)
-        let opening = min(1, t / 0.15, (1 - t) / 0.17)
-        let turn = max(0.62, abs(cos(t * .pi)) * 2)
-        let facing = min(turn, 1) * (t < 0.5 ? 1 : -1)
+        let opening = birdEase(min(t / 0.11, (1 - t) / 0.14))
         let tuck = arc * 7
-        return BirdPose(offset: perch.offset + reach * arc * arc, direction: facing,
+        return BirdPose(offset: perch.offset + (to - perch.offset) * birdEase(t), direction: direction,
                         backLift: tuck, frontLift: tuck * 0.85,
-                        flight: Posture(lift: arc * 14, wingSpread: opening,
-                                        flap: sin(t * 9 * .pi), pitch: -cos(t * .pi) * opening * 0.17))
+                        airborneLift: arc * 14,
+                        flight: Posture(wingSpread: opening, flap: sin(t * 9 * .pi),
+                                        pitch: -cos(t * .pi) * opening * 0.17))
     }
 }
 
 enum BirdMotion {
     case perch(BirdPerch)
     case walk(BirdWalk)
+    case hop(BirdHop)
     case flight(BirdFlight)
 
     var duration: TimeInterval {
         switch self {
         case .perch: return BirdPerch.duration
         case .walk: return BirdWalk.duration
+        case .hop: return BirdHop.duration
         case .flight: return BirdFlight.duration
         }
     }
@@ -284,6 +334,7 @@ enum BirdMotion {
         switch self {
         case .perch(let perch): return perch.pose(at: date)
         case .walk(let walk): return walk.pose(at: date)
+        case .hop(let hop): return hop.pose(at: date)
         case .flight(let flight): return flight.pose(at: date)
         }
     }
@@ -292,6 +343,7 @@ enum BirdMotion {
         switch self {
         case .perch(let perch): return perch.perch
         case .walk(let walk): return walk.pose(at: date).settled()
+        case .hop(let hop): return hop.perch
         case .flight(let flight): return flight.perch
         }
     }
