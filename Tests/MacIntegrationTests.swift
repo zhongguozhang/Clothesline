@@ -17,6 +17,7 @@ struct MacIntegrationTests {
         }
         AppLanguage.current = .chinese
         try testAppServices()
+        testBirdFlight()
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Clothesline-acceptance-\(UUID())")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -280,5 +281,25 @@ struct MacIntegrationTests {
         precondition(!FileManager.default.fileExists(atPath: ownedURL.path) && sourceBytes == bytes, "only owned clipboard session files cleaned")
         print("PASS: clipboard opt-in, manual capture, note/image deduplication, own-copy suppression, editing, source safety")
         print("PASS: macOS live watcher, temporary rename, actual rope URL, dismissal/restart/clear and source bytes, copy-only drag, attached folders, recoverable file/folder trash, stale deletion rejection, display persistence")
+    }
+
+    private static func testBirdFlight() {
+        let start = Date(timeIntervalSinceReferenceDate: 1_000)
+        let perch = BirdPose(offset: 13, direction: 1)
+        let flight = BirdFlight(start: start, perch: perch, reach: 62)
+        func pose(_ fraction: Double) -> BirdPose {
+            flight.pose(at: start.addingTimeInterval(BirdFlight.duration * fraction))
+        }
+        precondition(pose(-0.1).flight == nil && pose(0).offset == perch.offset, "bird starts perched")
+        precondition(pose(0.25).flight!.flap * pose(0.375).flight!.flap < 0, "wings reverse during flight")
+        let apex = pose(0.5)
+        precondition(apex.flight!.lift > 0 && apex.offset > perch.offset &&
+                     pose(0.4).direction > 0 && pose(0.6).direction < 0, "bird lifts and turns back")
+        let landed = pose(1.01)
+        precondition(landed.offset == perch.offset && landed.flight == nil &&
+                     landed.frontLift == 0 && landed.backLift == 0, "bird lands on the same perch")
+        let interrupted = BirdMotion.flight(flight).interrupted(at: start.addingTimeInterval(0.7))
+        precondition(interrupted.offset == perch.offset && interrupted.flight == nil, "interruptions restore a resting bird")
+        print("PASS: bird flight lift, wing beats, turn, landing and interruption")
     }
 }

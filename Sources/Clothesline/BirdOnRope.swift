@@ -9,20 +9,20 @@ struct BirdOnRope: View {
     let active: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var rest = BirdPose(offset: 0, direction: 1)
-    @State private var walk: BirdWalk?
+    @State private var motion: BirdMotion?
 
     private var canMove: Bool { active && !reduceMotion && width >= 250 }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: walk == nil || !canMove)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: motion == nil || !canMove)) { timeline in
             Canvas { context, _ in
-                drawBird(in: context, pose: walk?.pose(at: timeline.date) ?? rest)
+                drawBird(in: context, pose: motion?.pose(at: timeline.date) ?? rest)
             }
         }
         .onChange(of: canMove) { _, moving in
-            if !moving, let walk {
-                rest = walk.pose(at: .now).settled()
-                self.walk = nil
+            if !moving, let motion {
+                rest = motion.interrupted(at: .now)
+                self.motion = nil
             }
         }
         .task(id: canMove) {
@@ -32,11 +32,18 @@ struct BirdOnRope: View {
                 while !Task.isCancelled {
                     let target = rest.offset < BirdWalk.distance / 2 ? BirdWalk.distance : 0
                     let step = BirdWalk(start: .now, from: rest.offset, to: target)
-                    walk = step
+                    motion = .walk(step)
                     try await Task.sleep(for: .seconds(BirdWalk.duration))
                     rest = step.pose(at: step.start.addingTimeInterval(BirdWalk.duration)).settled()
-                    walk = nil
-                    try await Task.sleep(for: .seconds(8))
+                    motion = nil
+                    try await Task.sleep(for: .seconds(3.2))
+
+                    let flight = BirdFlight(start: .now, perch: rest, reach: min(62, width * 0.13))
+                    motion = .flight(flight)
+                    try await Task.sleep(for: .seconds(BirdFlight.duration))
+                    rest = flight.pose(at: flight.start.addingTimeInterval(BirdFlight.duration + 0.01))
+                    motion = nil
+                    try await Task.sleep(for: .seconds(12))
                 }
             } catch { /* The next active interval starts from the resting pose. */ }
         }
@@ -47,14 +54,17 @@ struct BirdOnRope: View {
     private func drawBird(in context: GraphicsContext, pose: BirdPose) {
         let scale = Self.artScale
         let x = min(150, width * 0.15) + pose.offset
-        let y = Layout.ropeY(x: x, width: width) + Self.headroom
+        let ropeY = Layout.ropeY(x: x, width: width) + Self.headroom
+        // Keep the head and the raised wings inside the screen-edge panel.
+        let lift = min(pose.flight?.lift ?? 0, max(0, ropeY - 32))
+        let y = ropeY - lift
         var drawing = context
         drawing.translateBy(x: x, y: y)
         drawing.scaleBy(x: scale * pose.direction, y: scale)
 
         func foot(_ hip: CGFloat, _ toe: CGFloat, _ lift: CGFloat, color: Color) {
             let toeX = x + toe * scale * pose.direction
-            let toeY = (Layout.ropeY(x: toeX, width: width) + Self.headroom - y) / scale - lift
+            let toeY = (Layout.ropeY(x: toeX, width: width) + Self.headroom - ropeY) / scale - lift
             drawing.stroke(Path {
                 $0.move(to: CGPoint(x: hip, y: -10 - pose.bounce))
                 $0.addQuadCurve(to: CGPoint(x: toe, y: toeY),
@@ -66,6 +76,7 @@ struct BirdOnRope: View {
         foot(-5, pose.backToe, pose.backLift, color: Color(red: 0.48, green: 0.32, blue: 0.23))
         foot(4, pose.frontToe, pose.frontLift, color: Color(red: 0.67, green: 0.45, blue: 0.30))
         drawing.translateBy(x: 0, y: -pose.bounce)
+        if let flight = pose.flight { drawing.rotate(by: .radians(flight.pitch)) }
 
         let colors = Colors(kind)
         func paint(_ shade: GraphicsContext.Shading, _ shape: (inout Path) -> Void) {
@@ -74,6 +85,9 @@ struct BirdOnRope: View {
         func blend(_ top: Color, _ bottom: Color) -> GraphicsContext.Shading {
             .linearGradient(Gradient(colors: [top, bottom]), startPoint: CGPoint(x: 0, y: -48),
                             endPoint: CGPoint(x: 0, y: -7))
+        }
+        if let flight = pose.flight {
+            drawFlightWing(in: drawing, posture: flight, color: colors.shade, far: true)
         }
         paint(.color(colors.shade)) {
             $0.move(to: CGPoint(x: -12, y: -19))
@@ -95,16 +109,20 @@ struct BirdOnRope: View {
             $0.addQuadCurve(to: CGPoint(x: 7, y: -44), control: CGPoint(x: 0, y: -31))
             $0.closeSubpath()
         }
-        paint(blend(colors.back, colors.wing)) {
-            $0.move(to: CGPoint(x: -23, y: -24))
-            $0.addCurve(to: CGPoint(x: 3, y: -28), control1: CGPoint(x: -19, y: -39), control2: CGPoint(x: 5, y: -40))
-            $0.addCurve(to: CGPoint(x: -23, y: -24), control1: CGPoint(x: -4, y: -13), control2: CGPoint(x: -27, y: -14))
-            $0.closeSubpath()
+        if let flight = pose.flight {
+            drawFlightWing(in: drawing, posture: flight, color: colors.wing, far: false)
+        } else {
+            paint(blend(colors.back, colors.wing)) {
+                $0.move(to: CGPoint(x: -23, y: -24))
+                $0.addCurve(to: CGPoint(x: 3, y: -28), control1: CGPoint(x: -19, y: -39), control2: CGPoint(x: 5, y: -40))
+                $0.addCurve(to: CGPoint(x: -23, y: -24), control1: CGPoint(x: -4, y: -13), control2: CGPoint(x: -27, y: -14))
+                $0.closeSubpath()
+            }
+            drawing.stroke(Path {
+                $0.move(to: CGPoint(x: -19, y: -24))
+                $0.addQuadCurve(to: CGPoint(x: -1, y: -29), control: CGPoint(x: -9, y: -21))
+            }, with: .color(colors.breast.opacity(0.32)), style: StrokeStyle(lineWidth: 1, lineCap: .round))
         }
-        drawing.stroke(Path {
-            $0.move(to: CGPoint(x: -19, y: -24))
-            $0.addQuadCurve(to: CGPoint(x: -1, y: -29), control: CGPoint(x: -9, y: -21))
-        }, with: .color(colors.breast.opacity(0.32)), style: StrokeStyle(lineWidth: 1, lineCap: .round))
 
         paint(.color(colors.back)) {
             $0.move(to: CGPoint(x: -4, y: -35))
@@ -150,6 +168,24 @@ struct BirdOnRope: View {
         drawing.fill(Path(ellipseIn: CGRect(x: 15.5, y: -44.5, width: 5, height: 5)), with: .color(colors.belly))
         drawing.fill(Path(ellipseIn: CGRect(x: 16.1, y: -44, width: 4, height: 4)), with: .color(.black.opacity(0.86)))
         drawing.fill(Path(ellipseIn: CGRect(x: 18.1, y: -43.8, width: 1.25, height: 1.25)), with: .color(.white.opacity(0.9)))
+    }
+
+    private func drawFlightWing(in context: GraphicsContext, posture: BirdFlight.Posture,
+                                color: Color, far: Bool) {
+        let spread = posture.wingSpread
+        let tip = CGPoint(x: -23 - spread * (far ? 10 : 14),
+                          y: -24 - spread * (posture.flap * 19 + (far ? 5 : 1)))
+        let feather = CGPoint(x: tip.x + 6, y: tip.y + 3)
+        context.fill(Path {
+            $0.move(to: CGPoint(x: 2, y: -29))
+            $0.addQuadCurve(to: tip, control: CGPoint(x: -9, y: tip.y - 7))
+            $0.addLine(to: feather)
+            $0.addLine(to: CGPoint(x: feather.x - 2, y: feather.y + 3))
+            $0.addQuadCurve(to: CGPoint(x: -4, y: -20),
+                            control: CGPoint(x: -17, y: tip.y + 13))
+            $0.addQuadCurve(to: CGPoint(x: 2, y: -29), control: CGPoint(x: 4, y: -23))
+            $0.closeSubpath()
+        }, with: .color(color))
     }
 
     private struct Colors {

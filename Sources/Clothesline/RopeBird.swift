@@ -159,6 +159,7 @@ struct BirdPose {
     var backLift: CGFloat = 0
     var frontLift: CGFloat = 0
     var bounce: CGFloat = 0
+    var flight: BirdFlight.Posture?
 
     func settled() -> Self { Self(offset: offset, direction: direction) }
 }
@@ -183,5 +184,54 @@ struct BirdWalk {
                         frontToe: 5 + travel * (second - movement),
                         backLift: sin(first * .pi) * 4.7, frontLift: sin(second * .pi) * 4.7,
                         bounce: abs(sin(progress * 2 * .pi)) * 1.25)
+    }
+}
+
+struct BirdFlight {
+    static let duration = 1.55
+    let start: Date
+    let perch: BirdPose
+    let reach: CGFloat
+
+    struct Posture {
+        let lift: CGFloat
+        let wingSpread: CGFloat
+        let flap: CGFloat
+        let pitch: CGFloat
+    }
+
+    func pose(at date: Date) -> BirdPose {
+        let t = CGFloat(date.timeIntervalSince(start) / Self.duration)
+        guard t > 0 else { return perch }
+        guard t < 1 else { return BirdPose(offset: perch.offset, direction: -1) }
+
+        let arc = sin(t * .pi)
+        let opening = min(1, t / 0.15, (1 - t) / 0.17)
+        let turn = max(0.62, abs(cos(t * .pi)) * 2)
+        let facing = min(turn, 1) * (t < 0.5 ? 1 : -1)
+        let tuck = arc * 7
+        return BirdPose(offset: perch.offset + reach * arc * arc, direction: facing,
+                        backLift: tuck, frontLift: tuck * 0.85,
+                        flight: Posture(lift: arc * 14, wingSpread: opening,
+                                        flap: sin(t * 9 * .pi), pitch: -cos(t * .pi) * opening * 0.17))
+    }
+}
+
+enum BirdMotion {
+    case walk(BirdWalk)
+    case flight(BirdFlight)
+
+    func pose(at date: Date) -> BirdPose {
+        switch self {
+        case .walk(let walk): return walk.pose(at: date)
+        case .flight(let flight): return flight.pose(at: date)
+        }
+    }
+
+    func interrupted(at date: Date) -> BirdPose {
+        switch self {
+        case .walk(let walk): return walk.pose(at: date).settled()
+        case .flight(let flight): return flight.perch
+        }
     }
 }
