@@ -46,7 +46,7 @@ struct BirdOnRope: View {
 
     private func drawBird(in context: GraphicsContext, pose: BirdPose) {
         let scale = Self.artScale
-        let x = width - min(67, width / 3) + pose.offset
+        let x = min(150, width * 0.15) + pose.offset
         let y = Layout.ropeY(x: x, width: width) + Self.headroom
         var drawing = context
         drawing.translateBy(x: x, y: y)
